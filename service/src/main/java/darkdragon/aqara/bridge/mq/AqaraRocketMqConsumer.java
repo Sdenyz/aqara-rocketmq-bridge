@@ -351,7 +351,9 @@ public class AqaraRocketMqConsumer implements ApplicationRunner {
                     process(message, receivedAt);
                 } catch (RuntimeException failure) {
                     rocketMqHealth.markError(failure);
-                    journal.gap("ingestion_failure");
+                    if (!(failure instanceof EventJournal.CommitFailure)) {
+                        journal.gap("ingestion_failure");
+                    }
                     LOGGER.warn("RocketMQ ingestion failed. Requesting redelivery");
                     return ConsumeConcurrentlyStatus.RECONSUME_LATER;
                 }

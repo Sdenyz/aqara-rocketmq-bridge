@@ -46,6 +46,12 @@ public class EventJournal implements AutoCloseable {
     private Instant lastFailureAt;
     private Instant lastGapAt;
 
+    public static final class CommitFailure extends IllegalStateException {
+        CommitFailure(Throwable cause) {
+            super("Journal commit failed", cause);
+        }
+    }
+
     public record Entry(int item, AqaraEvent event) {}
     public record Occurrence(long cursor, String checkpoint, int item, long receivedAt, int retries, Report event) {}
     public record Window(String streamId, String generation, long oldest, long latest) {}
@@ -132,7 +138,7 @@ public class EventJournal implements AutoCloseable {
             return true;
         } catch (SQLException | IOException | RuntimeException error) {
             failure(true);
-            throw new IllegalStateException("Journal commit failed", error);
+            throw new CommitFailure(error);
         }
     }
 
@@ -168,6 +174,7 @@ public class EventJournal implements AutoCloseable {
             return reject("journal_unavailable", null);
         }
         try {
+            store.checkFile();
             if (replayThrough == null) {
                 store.expire(clock.millis() - ageMillis, maxEvents);
                 bounds = store.bounds();

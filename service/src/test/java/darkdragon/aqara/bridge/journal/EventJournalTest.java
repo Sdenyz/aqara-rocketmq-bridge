@@ -109,6 +109,17 @@ class EventJournalTest {
     }
 
     @Test
+    void liveFileRemovalCannotBeAcknowledgedOrReplayedFromAnOrphanedHandle() throws Exception {
+        try (var journal = open()) {
+            write(journal, 1);
+            var hello = journal.read(null, null);
+            Files.move(dir.resolve("events.db"), dir.resolve("moved.db"));
+            assertThatThrownBy(() -> write(journal, 2)).isInstanceOf(EventJournal.CommitFailure.class);
+            assertThat(journal.read(hello.resumeFrom(), 1L).reason()).isEqualTo("journal_unavailable");
+        }
+    }
+
+    @Test
     void restoredBackupCanRegrowToSameCursorButCannotReuseItsWitness() throws Exception {
         Path file = dir.resolve("events.db");
         Path backup = dir.resolve("backup");

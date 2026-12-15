@@ -5,6 +5,7 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -22,6 +23,8 @@ final class JournalStore implements AutoCloseable {
     private final Path file;
     private final Path wal;
     private final FileChannel lock;
+    private final Object fileKey;
+    private boolean uncertain;
     private Connection db;
 
     record Bounds(String stream, long latest, long floor, String floorToken) {}
@@ -29,6 +32,9 @@ final class JournalStore implements AutoCloseable {
     record Item(int index, String json) {}
 
     JournalStore(Path directory, String owner) throws IOException, SQLException {
+        if (directory.toAbsolutePath().normalize().getParent() == null || directory.toString().contains("?")) {
+            throw new IOException("Invalid journal directory");
+        }
         Files.createDirectories(directory);
         if (Files.isSymbolicLink(directory)) {
             throw new IOException("Unsafe journal directory");
@@ -50,12 +56,24 @@ final class JournalStore implements AutoCloseable {
                 throw new IOException("Missing or in-use journal");
             }
             db = DriverManager.getConnection("jdbc:sqlite:" + file.toAbsolutePath());
+            fileKey = Files.readAttributes(file, BasicFileAttributes.class).fileKey();
             Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"));
             configure();
             migrate(fresh, owner);
         } catch (IOException | SQLException | RuntimeException failure) {
             close();
             throw failure;
+        }
+    }
+
+    void checkFile() throws SQLException {
+        try {
+            if (uncertain || fileKey == null || !fileKey.equals(Files.readAttributes(file, BasicFileAttributes.class,
+                    java.nio.file.LinkOption.NOFOLLOW_LINKS).fileKey())) {
+                throw new SQLException("Journal replaced or transaction outcome uncertain");
+            }
+        } catch (IOException error) {
+            throw new SQLException("Cannot verify journal identity", error);
         }
     }
 
@@ -113,6 +131,7 @@ final class JournalStore implements AutoCloseable {
             }
             // Also validate the projection before allowing any retention deletes.
             read(range.floor, range.latest, 1);
+            return true;
         });
     }
 
@@ -128,10 +147,10 @@ final class JournalStore implements AutoCloseable {
 
     boolean append(byte[] key, List<Item> items, long received, int retries, long now, long age, int limit)
             throws SQLException {
-        if (scalar("SELECT 1 FROM events WHERE message=? LIMIT 1", key) != null) {
-            return false;
-        }
-        transaction(() -> {
+        return transaction(() -> {
+            if (scalar("SELECT 1 FROM events WHERE message=? LIMIT 1", key) != null) {
+                return false;
+            }
             long cursor = number("SELECT latest FROM meta");
             long stored = Math.max(now, number("SELECT coalesce(max(stored),0) FROM events"));
             try (var insert = db.prepareStatement("""
@@ -145,15 +164,25 @@ final class JournalStore implements AutoCloseable {
                 }
             }
             update("UPDATE meta SET latest=?", cursor);
-            prune(cursor - limit, now - age);
+            long through = cursor - limit;
+            // Leave space for the next bounded message even with unusually large trait values.
+            if (number("PRAGMA page_count") - number("PRAGMA freelist_count") >= MAX_PAGES - 2048) {
+                long floor = number("SELECT floor FROM meta");
+                through = Math.max(through, floor + (cursor - floor) / 10);
+            }
+            prune(through, now - age);
+            return true;
         });
-        return true;
     }
 
     void expire(long cutoff, int limit) throws SQLException {
+        checkFile();
         long excess = number("SELECT latest-floor FROM meta") - limit;
         if (excess > 0 || scalar("SELECT 1 FROM events WHERE stored<=? LIMIT 1", cutoff) != null) {
-            transaction(() -> prune(number("SELECT latest FROM meta") - limit, cutoff));
+            transaction(() -> {
+                prune(number("SELECT latest FROM meta") - limit, cutoff);
+                return true;
+            });
         }
     }
 
@@ -201,20 +230,25 @@ final class JournalStore implements AutoCloseable {
         }
     }
 
-    private void transaction(SqlAction operation) throws SQLException {
+    private boolean transaction(SqlAction operation) throws SQLException {
+        checkFile();
         // journal_size_limit alone is not a hard WAL cap. No concurrent reader can pin a checkpoint.
         if (wal.toFile().length() > 2 * 1024 * 1024 && number("PRAGMA wal_checkpoint(TRUNCATE)") != 0) {
             throw new SQLException("Blocked WAL checkpoint");
         }
         execute("BEGIN IMMEDIATE");
         try {
-            operation.run();
+            boolean result = operation.run();
+            checkFile();
             execute("COMMIT");
+            return result;
         } catch (SQLException | RuntimeException error) {
             try {
                 execute("ROLLBACK");
             } catch (SQLException rollback) {
-                error.addSuppressed(rollback); // FULL may already have rolled back.
+                // FULL may have rolled back automatically. Otherwise never reuse uncertain connection state.
+                uncertain = !String.valueOf(rollback.getMessage()).contains("no transaction is active");
+                error.addSuppressed(rollback);
             }
             throw error;
         }
@@ -230,7 +264,7 @@ final class JournalStore implements AutoCloseable {
 
     @FunctionalInterface
     private interface SqlAction {
-        void run() throws SQLException;
+        boolean run() throws SQLException;
     }
 
     private void execute(String sql) throws SQLException {
