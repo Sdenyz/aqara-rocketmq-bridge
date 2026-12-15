@@ -13,6 +13,7 @@ permissions:
 
 jobs:
   build-and-push:
+    if: github.repository == 'Darkdragon14/aqara-rocketmq-bridge'
     runs-on: ubuntu-latest
 
     steps:

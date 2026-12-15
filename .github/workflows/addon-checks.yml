@@ -15,6 +15,7 @@ jobs:
         addon:
           - aqara-rocketmq-bridge
           - aqara-rocketmq-bridge-beta
+          - ha08-bridge-dev
 
     steps:
       - name: Checkout
