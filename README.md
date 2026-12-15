@@ -1,5 +1,15 @@
 # aqara-rocketmq-bridge
 
+> **HA08 development branch, unreleased.** The installation links and images below refer to upstream releases.
+> Use the [fork release and rollback guide](docs/ha08/release.md) for this branch.
+> Do not run a second consumer against the same account.
+
+The fork keeps the legacy routes and adds a private SQLite journal, authenticated `/v2/events` and `/v2/health`.
+Start with the [design review](docs/ha08/audit.md), [journal and security notes](docs/ha08/operations.md),
+[HA protocol](docs/ha08/protocol.md) and [validation results](docs/ha08/validation.md).
+
+## Upstream project
+
 Third-party Aqara RocketMQ bridge for Home Assistant.
 
 This repository provides:

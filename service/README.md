@@ -1,5 +1,9 @@
 # Service
 
+> **HA08 development branch, unreleased.** The installation links and images below refer to upstream releases.
+> Use the [fork release and rollback guide](../docs/ha08/release.md) for this branch.
+> Do not run a second consumer against the same account.
+
 Spring Boot service that:
 
 - connects to Aqara RocketMQ using `APP_ID`, `KEY_ID`, and `APP_KEY`;

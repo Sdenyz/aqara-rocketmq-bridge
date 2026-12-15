@@ -1,5 +1,9 @@
 # Docker
 
+> **HA08 development branch, unreleased.** The installation links and images below refer to upstream releases.
+> Use the [fork release and rollback guide](../docs/ha08/release.md) for this branch.
+> Do not run a second consumer against the same account.
+
 This directory contains the container packaging for `aqara-rocketmq-bridge`.
 
 ## Files
