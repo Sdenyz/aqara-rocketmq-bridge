@@ -1,0 +1,14 @@
+<configuration>
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+    <include resource="org/springframework/boot/logging/logback/console-appender.xml"/>
+    <root level="INFO"><appender-ref ref="CONSOLE"/></root>
+    <!-- 4.9.8 can format message properties and broker responses into its exception logs. -->
+    <appender name="BROKER" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>%d %-5level %logger - client diagnostic redacted %nopex%n</pattern>
+        </encoder>
+    </appender>
+    <logger name="RocketmqClient" additivity="false"><appender-ref ref="BROKER"/></logger>
+    <logger name="RocketmqCommon" additivity="false"><appender-ref ref="BROKER"/></logger>
+    <logger name="RocketmqRemoting" additivity="false"><appender-ref ref="BROKER"/></logger>
+</configuration>

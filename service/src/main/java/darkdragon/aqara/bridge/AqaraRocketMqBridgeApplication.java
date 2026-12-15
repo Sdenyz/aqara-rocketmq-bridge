@@ -12,6 +12,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 public class AqaraRocketMqBridgeApplication {
 
     static {
+        System.setProperty("fastjson.parser.safeMode", "true");
         // RocketMQ 4.9.8 reads this once when ClientLogger is initialized.
         System.setProperty("rocketmq.client.logUseSlf4j", "true");
     }
