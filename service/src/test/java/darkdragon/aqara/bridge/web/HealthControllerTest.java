@@ -2,11 +2,19 @@ package darkdragon.aqara.bridge.web;
 
 import darkdragon.aqara.bridge.config.BridgeProperties;
 import darkdragon.aqara.bridge.mq.RocketMqHealth;
+import darkdragon.aqara.bridge.journal.EventJournal;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class HealthControllerTest {
+    private EventJournal healthyJournal() {
+        var journal = mock(EventJournal.class);
+        when(journal.healthy()).thenReturn(true);
+        return journal;
+    }
 
     @Test
     void permanentRocketMqFailureHasErrorStatus() {
@@ -15,7 +23,7 @@ class HealthControllerTest {
         RocketMqHealth health = new RocketMqHealth();
         health.markFailed("access denied");
 
-        var response = new HealthController(properties, health).health();
+        var response = new HealthController(properties, health, healthyJournal()).health();
 
         assertThat(response.status()).isEqualTo("error");
         assertThat(response.rocketmqStarted()).isFalse();
@@ -31,7 +39,7 @@ class HealthControllerTest {
         RocketMqHealth health = new RocketMqHealth();
         health.updateReadiness(true, 2);
 
-        var response = new HealthController(properties, health).health();
+        var response = new HealthController(properties, health, healthyJournal()).health();
 
         assertThat(response.status()).isEqualTo("up");
         assertThat(response.rocketmqStarted()).isTrue();
@@ -51,7 +59,7 @@ class HealthControllerTest {
         health.markMessageParsed("spec_report");
         health.markEventsPublished(2);
 
-        var response = new HealthController(properties, health).health();
+        var response = new HealthController(properties, health, healthyJournal()).health();
 
         assertThat(response.rawMessageCount()).isEqualTo(2);
         assertThat(response.parsedMessageCount()).isOne();
@@ -73,7 +81,7 @@ class HealthControllerTest {
         health.markError("invalid payload");
         health.updateReadiness(true, 2);
 
-        var response = new HealthController(properties, health).health();
+        var response = new HealthController(properties, health, healthyJournal()).health();
 
         assertThat(response.lastError()).isEqualTo("invalid payload");
         assertThat(response.processingErrorCount()).isOne();

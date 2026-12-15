@@ -13,6 +13,7 @@ permissions:
 
 jobs:
   prepare:
+    if: github.repository == 'Darkdragon14/aqara-rocketmq-bridge'
     runs-on: ubuntu-latest
     outputs:
       tags: ${{ steps.tags.outputs.tags }}

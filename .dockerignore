@@ -1,0 +1,11 @@
+*
+!service
+!service/pom.xml
+!service/src
+!addon
+!addon/aqara-rocketmq-bridge
+!addon/aqara-rocketmq-bridge/run.sh
+service/target
+**/bridge-data
+**/*.db*
+**/.env

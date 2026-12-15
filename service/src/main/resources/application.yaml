@@ -13,6 +13,9 @@ management:
         include: health,info
 
 bridge:
+  journal-directory: ${JOURNAL_DIRECTORY:bridge-data}
+  journal-max-events: ${JOURNAL_MAX_EVENTS:50000}
+  journal-days: ${JOURNAL_DAYS:7}
   app-id: ${APP_ID:}
   key-id: ${KEY_ID:}
   app-key: ${APP_KEY:}

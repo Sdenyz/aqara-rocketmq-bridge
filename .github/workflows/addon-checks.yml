@@ -15,6 +15,7 @@ jobs:
         addon:
           - aqara-rocketmq-bridge
           - aqara-rocketmq-bridge-beta
+          - ha08-bridge-dev
 
     steps:
       - name: Checkout
@@ -55,5 +56,11 @@ jobs:
           file: addon/aqara-rocketmq-bridge/Dockerfile
           platforms: ${{ matrix.platform }}
           push: false
+          load: true
+          tags: ha08-local:${{ matrix.arch }}
           build-args: |
             BUILD_FROM=${{ matrix.build_from }}
+
+      - name: Check restart with a private data volume and no network
+        if: matrix.arch == 'amd64'
+        run: bash validation/addon-restart.sh ha08-local:amd64
