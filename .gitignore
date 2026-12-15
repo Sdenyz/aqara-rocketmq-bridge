@@ -18,3 +18,7 @@ Thumbs.db
 
 # Logs
 *.log
+
+# Private SQLite journal (standalone default)
+/service/bridge-data/
+/bridge-data/

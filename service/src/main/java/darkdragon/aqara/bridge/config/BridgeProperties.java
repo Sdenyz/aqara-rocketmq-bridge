@@ -10,6 +10,25 @@ import org.springframework.validation.annotation.Validated;
 public class BridgeProperties {
 
     @NotBlank
+    private String journalDirectory = "bridge-data";
+
+    @Positive
+    @jakarta.validation.constraints.Min(256)
+    @jakarta.validation.constraints.Max(50000)
+    private int journalMaxEvents = 50_000;
+
+    @Positive
+    @jakarta.validation.constraints.Max(7)
+    private int journalDays = 7;
+
+    public String getJournalDirectory() { return journalDirectory; }
+    public void setJournalDirectory(String directory) { journalDirectory = directory; }
+    public int getJournalMaxEvents() { return journalMaxEvents; }
+    public void setJournalMaxEvents(int count) { journalMaxEvents = count; }
+    public int getJournalDays() { return journalDays; }
+    public void setJournalDays(int days) { journalDays = days; }
+
+    @NotBlank
     private String appId;
 
     @NotBlank
