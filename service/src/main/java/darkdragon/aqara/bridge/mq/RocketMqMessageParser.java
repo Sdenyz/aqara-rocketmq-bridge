@@ -1,6 +1,10 @@
 package darkdragon.aqara.bridge.mq;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.StreamReadConstraints;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
+import darkdragon.aqara.bridge.journal.EventJournal;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import darkdragon.aqara.bridge.model.AqaraEvent;
 import org.springframework.stereotype.Component;
@@ -15,7 +19,11 @@ public class RocketMqMessageParser {
     private final ObjectMapper objectMapper;
 
     public RocketMqMessageParser(ObjectMapper objectMapper) {
-        this.objectMapper = objectMapper;
+        this.objectMapper = objectMapper.copy()
+                .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+        this.objectMapper.getFactory().setStreamReadConstraints(StreamReadConstraints.builder()
+                .maxNestingDepth(32).build());
     }
 
     public List<AqaraEvent> parse(String payload) throws IOException {
@@ -25,6 +33,9 @@ public class RocketMqMessageParser {
     public ParseResult parseDetailed(String payload) throws IOException {
         JsonNode root = objectMapper.readTree(payload);
         String msgType = text(root, "msgType");
+        if (msgType == null) {
+            return new ParseResult(null, List.of(), "missing_msg_type");
+        }
         if (!"resource_report".equals(msgType) && !"spec_report".equals(msgType)) {
             return new ParseResult(msgType, List.of(), "unsupported_msg_type");
         }
@@ -38,10 +49,16 @@ public class RocketMqMessageParser {
             return new ParseResult(msgType, List.of(), "invalid_data");
         }
 
-        for (JsonNode item : data) {
+        if (data.size() > 256 || tooLong(msgId) || tooLong(openId)) {
+            return new ParseResult(msgType, List.of(), "message_limit");
+        }
+        List<Integer> indices = new ArrayList<>();
+        for (int i = 0; i < data.size(); i++) {
+            JsonNode item = data.get(i);
             Integer statusCode = parseStatusCode(item.path("statusCode"));
             Long eventTime = parseLong(item.path("time"));
-            if (statusCode == null || eventTime == null) {
+            if (statusCode == null || statusCode != 0 || eventTime == null || !item.hasNonNull("value")
+                    || ("resource_report".equals(msgType) && item.path("value").isContainerNode())) {
                 continue;
             }
             String subjectId;
@@ -53,6 +70,11 @@ public class RocketMqMessageParser {
                 subjectId = text(item, "subjectId");
                 resourceId = text(item, "resourceId");
             }
+            if (subjectId == null || resourceId == null || tooLong(subjectId) || tooLong(resourceId)
+                    || objectMapper.writeValueAsBytes(item).length > 4096) {
+                continue;
+            }
+            indices.add(i);
             events.add(new AqaraEvent(
                     msgType,
                     subjectId,
@@ -70,11 +92,29 @@ public class RocketMqMessageParser {
         return new ParseResult(
                 msgType,
                 List.copyOf(events),
-                events.isEmpty() ? "no_valid_events" : null
+                events.isEmpty() ? "no_valid_events" : null,
+                List.copyOf(indices), data.size() - events.size()
         );
     }
 
-    public record ParseResult(String messageType, List<AqaraEvent> events, String ignoredReason) {
+    private static boolean tooLong(String field) {
+        return field != null && field.length() > 256;
+    }
+
+    public record ParseResult(String messageType, List<AqaraEvent> events, String ignoredReason,
+                              List<Integer> indices, int rejected) {
+        public ParseResult(String messageType, List<AqaraEvent> events, String ignoredReason) {
+            this(messageType, events, ignoredReason,
+                    java.util.stream.IntStream.range(0, events.size()).boxed().toList(), 0);
+        }
+
+        public List<EventJournal.Entry> entries() {
+            List<EventJournal.Entry> entries = new ArrayList<>();
+            for (int i = 0; i < events.size(); i++) {
+                entries.add(new EventJournal.Entry(indices.get(i), events.get(i)));
+            }
+            return entries;
+        }
 
         public boolean ignored() {
             return events.isEmpty();

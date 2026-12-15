@@ -22,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest(properties = {
+        "JOURNAL_DIRECTORY=target/test-journal-${random.uuid}",
         "APP_ID=test-app",
         "KEY_ID=test-key",
         "APP_KEY=test-secret",

@@ -19,7 +19,7 @@ class CrashRecoveryTest {
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         var process = new ProcessBuilder(java, "-cp", System.getProperty("surefire.test.class.path",
                 System.getProperty("java.class.path")), CrashRecoveryTest.class.getName(),
-                dir.toString(), Boolean.toString(before)).inheritIO().start();
+                dir.toString(), Boolean.toString(before)).redirectErrorStream(true).redirectOutput(dir.resolve("child.log").toFile()).start();
         try {
             assertThat(process.waitFor(15, TimeUnit.SECONDS)).isTrue();
             assertThat(process.exitValue()).isEqualTo(before ? 41 : 42);

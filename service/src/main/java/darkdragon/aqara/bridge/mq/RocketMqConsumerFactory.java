@@ -162,8 +162,7 @@ class RocketMqConsumerFactory {
         try {
             consumer.shutdown();
         } catch (RuntimeException exception) {
-            LOGGER.warn("Failed to shut down RocketMQ consumer after startup failure: {}", exception.getMessage());
-            LOGGER.debug("RocketMQ consumer shutdown failure details", exception);
+            LOGGER.warn("Failed to shut down RocketMQ consumer after startup failure");
             cleanupFailure = exception;
         }
 
@@ -177,8 +176,7 @@ class RocketMqConsumerFactory {
                 implementation.getRebalanceImpl().destroy();
                 implementation.setServiceState(ServiceState.SHUTDOWN_ALREADY);
             } catch (RuntimeException exception) {
-                LOGGER.warn("Failed to fully clean RocketMQ consumer services: {}", exception.getMessage());
-                LOGGER.debug("RocketMQ consumer service cleanup failure details", exception);
+                LOGGER.warn("Failed to fully clean RocketMQ consumer services");
                 cleanupFailure = combine(cleanupFailure, exception);
             }
         }
@@ -195,8 +193,7 @@ class RocketMqConsumerFactory {
             }
             shutdownClientFactory(client);
         } catch (RuntimeException exception) {
-            LOGGER.warn("Failed to fully clean RocketMQ client factory: {}", exception.getMessage());
-            LOGGER.debug("RocketMQ client factory cleanup failure details", exception);
+            LOGGER.warn("Failed to fully clean RocketMQ client factory");
             cleanupFailure = combine(cleanupFailure, exception);
         } finally {
             MQClientManager.getInstance().removeClientFactory(client.getClientId());

@@ -1,7 +1,9 @@
 package darkdragon.aqara.bridge.mq;
 
 import darkdragon.aqara.bridge.config.BridgeProperties;
-import darkdragon.aqara.bridge.model.AqaraEvent;
+import darkdragon.aqara.bridge.journal.EventJournal;
+import org.apache.rocketmq.common.protocol.RequestCode;
+import org.apache.rocketmq.remoting.protocol.RemotingCommand;
 import darkdragon.aqara.bridge.stream.EventBroadcaster;
 import jakarta.annotation.PreDestroy;
 import org.apache.rocketmq.acl.common.AclClientRPCHook;
@@ -26,6 +28,7 @@ import org.springframework.scheduling.TaskScheduler;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -47,6 +50,7 @@ public class AqaraRocketMqConsumer implements ApplicationRunner {
     private final RocketMqHealth rocketMqHealth;
     private final RocketMqConsumerFactory consumerFactory;
     private final TaskScheduler taskScheduler;
+    private final EventJournal journal;
     private DefaultMQPushConsumer consumer;
     private ScheduledFuture<?> retryTask;
     private ScheduledFuture<?> readinessTask;
@@ -60,7 +64,8 @@ public class AqaraRocketMqConsumer implements ApplicationRunner {
             EventBroadcaster eventBroadcaster,
             RocketMqHealth rocketMqHealth,
             RocketMqConsumerFactory consumerFactory,
-            TaskScheduler taskScheduler
+            TaskScheduler taskScheduler,
+            EventJournal journal
     ) {
         this.bridgeProperties = bridgeProperties;
         this.messageParser = messageParser;
@@ -68,6 +73,7 @@ public class AqaraRocketMqConsumer implements ApplicationRunner {
         this.rocketMqHealth = rocketMqHealth;
         this.consumerFactory = consumerFactory;
         this.taskScheduler = taskScheduler;
+        this.journal = journal;
     }
 
     @Override
@@ -77,12 +83,17 @@ public class AqaraRocketMqConsumer implements ApplicationRunner {
             return;
         }
 
+        if (!journal.isOpen()) {
+            rocketMqHealth.markFailed("Journal unavailable");
+            return;
+        }
+
         try {
             startConsumer();
         } catch (Exception exception) {
             if (!isRetryable(exception)) {
                 rocketMqHealth.markFailed(failureSummary(exception));
-                LOGGER.error("RocketMQ consumer failed to start due to a non-retryable error", exception);
+                LOGGER.error("RocketMQ consumer failed to start due to a non-retryable error");
                 throw exception;
             }
             scheduleRetry(exception);
@@ -99,7 +110,16 @@ public class AqaraRocketMqConsumer implements ApplicationRunner {
 
         AclClientRPCHook acl = new AclClientRPCHook(
                 new SessionCredentials(bridgeProperties.getKeyId(), bridgeProperties.getAppKey())
-        );
+        ) {
+            @Override
+            public void doAfterResponse(String remote, RemotingCommand request, RemotingCommand response) {
+                super.doAfterResponse(remote, request, response);
+                if (request.getCode() == RequestCode.HEART_BEAT && response != null
+                        && response.getCode() == ResponseCode.SUCCESS) {
+                    rocketMqHealth.brokerResponded();
+                }
+            }
+        };
 
         DefaultMQPushConsumer createdConsumer = null;
         boolean accepted = false;
@@ -107,6 +127,8 @@ public class AqaraRocketMqConsumer implements ApplicationRunner {
         try {
             createdConsumer = consumerFactory.create(bridgeProperties.getAppId(), acl);
             createdConsumer.setVipChannelEnabled(false);
+            createdConsumer.setPullThresholdForQueue(128);
+            createdConsumer.setPullThresholdSizeForQueue(8);
             createdConsumer.setNamesrvAddr(bridgeProperties.getMqNamesrvAddr());
             createdConsumer.setConsumeFromWhere(ConsumeFromWhere.CONSUME_FROM_TIMESTAMP);
             createdConsumer.setConsumeTimestamp(
@@ -116,17 +138,14 @@ public class AqaraRocketMqConsumer implements ApplicationRunner {
             createdConsumer.registerMessageListener(new BridgeMessageListener());
             createdConsumer.start();
             consumerFactory.validateConnection(createdConsumer, bridgeProperties.getAppId());
+            rocketMqHealth.brokerResponded();
 
             synchronized (this) {
                 if (!shuttingDown) {
                     consumer = createdConsumer;
                     retryAttempt = 0;
                     cancelRetryTask();
-                    LOGGER.info(
-                            "RocketMQ consumer connected for topic {} via {}; waiting for queue assignment",
-                            bridgeProperties.getAppId(),
-                            bridgeProperties.getMqNamesrvAddr()
-                    );
+                    LOGGER.info("RocketMQ connected, waiting for queue assignment");
                     checkReadiness();
                     accepted = true;
                 }
@@ -210,10 +229,7 @@ public class AqaraRocketMqConsumer implements ApplicationRunner {
             }
 
             rocketMqHealth.markFailed(failureSummary(exception));
-            LOGGER.error(
-                    "RocketMQ consumer failed to start due to a non-retryable error; automatic retries stopped",
-                    exception
-            );
+            LOGGER.error("RocketMQ startup failed. Automatic retries stopped");
         }
     }
 
@@ -226,13 +242,7 @@ public class AqaraRocketMqConsumer implements ApplicationRunner {
         Duration delay = retryDelay(retryAttempt);
         String summary = failureSummary(exception);
         rocketMqHealth.markRetrying(summary);
-        LOGGER.warn(
-                "RocketMQ connection to {} failed: {}. Retrying in {} seconds",
-                bridgeProperties.getMqNamesrvAddr(),
-                summary,
-                delay.toSeconds()
-        );
-        LOGGER.debug("RocketMQ connection failure details", exception);
+        LOGGER.warn("RocketMQ connection failed. Retrying in {} seconds", delay.toSeconds());
         retryTask = taskScheduler.schedule(this::retryConsumer, Instant.now().plus(delay));
     }
 
@@ -253,24 +263,27 @@ public class AqaraRocketMqConsumer implements ApplicationRunner {
         try {
             readiness = consumerFactory.readiness(consumer, bridgeProperties.getAppId());
         } catch (RuntimeException exception) {
-            rocketMqHealth.updateReadiness(false, 0);
-            LOGGER.warn("Failed to inspect RocketMQ consumer readiness: {}", exception.getMessage());
-            LOGGER.debug("RocketMQ readiness inspection failure details", exception);
+            if (rocketMqHealth.updateReadiness(false, 0)) {
+                journal.gap("readiness_lost");
+            }
+            LOGGER.warn("Failed to inspect RocketMQ consumer readiness");
             scheduleReadinessCheck();
             return;
         }
         boolean changed = rocketMqHealth.updateReadiness(
                 readiness.registered(),
-                readiness.assignedQueueCount()
+                readiness.assignedQueueCount(),
+                rocketMqHealth.recentlyConnected()
         );
         if (changed) {
-            if (readiness.ready()) {
+            if (rocketMqHealth.isStarted()) {
                 LOGGER.info(
                         "RocketMQ consumer ready with {} assigned queue(s)",
                         readiness.assignedQueueCount()
                 );
             } else {
-                LOGGER.warn("RocketMQ consumer lost all queue assignments");
+                journal.gap("readiness_lost");
+                LOGGER.warn("RocketMQ consumer lost readiness");
             }
         }
         scheduleReadinessCheck();
@@ -330,41 +343,58 @@ public class AqaraRocketMqConsumer implements ApplicationRunner {
 
         @Override
         public ConsumeConcurrentlyStatus consumeMessage(
-                List<MessageExt> messages,
-                ConsumeConcurrentlyContext context
-        ) {
+                List<MessageExt> messages, ConsumeConcurrentlyContext context) {
             for (MessageExt message : messages) {
+                long receivedAt = System.currentTimeMillis();
                 rocketMqHealth.markRawMessageReceived();
                 try {
-                    String payload = new String(message.getBody(), StandardCharsets.UTF_8);
-                    RocketMqMessageParser.ParseResult result = messageParser.parseDetailed(payload);
-                    if (result.ignored()) {
-                        rocketMqHealth.markMessageIgnored(result.messageType(), result.ignoredReason());
-                        LOGGER.debug(
-                                "Ignored RocketMQ message: type={} reason={}",
-                                result.messageType(),
-                                result.ignoredReason()
-                        );
-                        continue;
-                    }
-                    rocketMqHealth.markMessageParsed(result.messageType());
-                    for (AqaraEvent event : result.events()) {
-                        eventBroadcaster.publish(event);
-                    }
-                    rocketMqHealth.markEventsPublished(result.events().size());
-                    LOGGER.debug(
-                            "Published {} event(s) from RocketMQ message type={}",
-                            result.events().size(),
-                            result.messageType()
-                    );
-                } catch (Exception exception) {
-                    rocketMqHealth.markError(exception);
-                    LOGGER.warn("Failed to process RocketMQ message", exception);
+                    process(message, receivedAt);
+                } catch (RuntimeException failure) {
+                    rocketMqHealth.markError(failure);
+                    journal.gap("ingestion_failure");
+                    LOGGER.warn("RocketMQ ingestion failed. Requesting redelivery");
                     return ConsumeConcurrentlyStatus.RECONSUME_LATER;
                 }
             }
-
             return ConsumeConcurrentlyStatus.CONSUME_SUCCESS;
+        }
+
+        private void process(MessageExt message, long receivedAt) {
+            RocketMqMessageParser.ParseResult result;
+            try {
+                byte[] body = message.getBody();
+                if (body == null || body.length > 262_144) {
+                    throw new IOException("Invalid message size");
+                }
+                String payload = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(body)).toString();
+                result = messageParser.parseDetailed(payload);
+            } catch (IOException malformed) {
+                rocketMqHealth.markMessageIgnored(null, "invalid_payload");
+                rocketMqHealth.malformed(0);
+                journal.gap("invalid_payload");
+                return;
+            }
+            if (result.ignored()) {
+                rocketMqHealth.markMessageIgnored(result.messageType(), result.ignoredReason());
+                if (!"unsupported_msg_type".equals(result.ignoredReason())) {
+                    rocketMqHealth.malformed(result.rejected());
+                    journal.gap("invalid_payload");
+                }
+                return;
+            }
+            rocketMqHealth.markMessageParsed(result.messageType());
+            boolean partial = result.rejected() > 0;
+            if (partial) {
+                rocketMqHealth.malformed(result.rejected());
+            }
+            byte[] key = MessageIdentity.digest(message, result.events().get(0).msgId());
+            // Keep the legacy state projection in local commit order across concurrent callbacks.
+            synchronized (journal) {
+                if (journal.append(key, result.entries(), receivedAt, message.getReconsumeTimes(), partial)) {
+                    result.events().forEach(eventBroadcaster::publish);
+                    rocketMqHealth.markEventsPublished(result.events().size());
+                }
+            }
         }
     }
 }

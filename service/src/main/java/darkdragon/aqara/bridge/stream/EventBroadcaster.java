@@ -2,54 +2,33 @@ package darkdragon.aqara.bridge.stream;
 
 import darkdragon.aqara.bridge.model.AqaraEventBatch;
 import darkdragon.aqara.bridge.model.AqaraEvent;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
 @Component
 public class EventBroadcaster {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger(EventBroadcaster.class);
+    private static final int MAX_KEYS = 1024;
+    private final AtomicLong evictions = new AtomicLong();
 
     private final Object stateLock = new Object();
     private final AtomicLong cursor = new AtomicLong();
-    private final ConcurrentMap<EventKey, VersionedEvent> latestEvents = new ConcurrentHashMap<>();
+    private final Map<EventKey, VersionedEvent> latestEvents = new LinkedHashMap<>();
 
     public void publish(AqaraEvent event) {
         if (isBlank(event.subjectId()) || isBlank(event.resourceId())) {
-            LOGGER.debug(
-                    "Ignoring Aqara event without routing key subjectId={} resourceId={} msgId={}",
-                    event.subjectId(),
-                    event.resourceId(),
-                    event.msgId()
-            );
             return;
         }
         if (event.statusCode() != 0) {
-            LOGGER.debug(
-                    "Ignoring failed Aqara event subjectId={} resourceId={} statusCode={} msgId={}",
-                    event.subjectId(),
-                    event.resourceId(),
-                    event.statusCode(),
-                    event.msgId()
-            );
             return;
         }
         if (event.time() < 0) {
-            LOGGER.debug(
-                    "Ignoring Aqara event with negative timestamp subjectId={} resourceId={} time={} msgId={}",
-                    event.subjectId(),
-                    event.resourceId(),
-                    event.time(),
-                    event.msgId()
-            );
             return;
         }
 
@@ -57,14 +36,6 @@ public class EventBroadcaster {
             EventKey key = new EventKey(event.subjectId(), event.resourceId());
             VersionedEvent current = latestEvents.get(key);
             if (current != null && isOlder(event, current)) {
-                LOGGER.debug(
-                        "Ignoring stale Aqara event subjectId={} resourceId={} time={} latestTime={} msgId={}",
-                        event.subjectId(),
-                        event.resourceId(),
-                        event.time(),
-                        current.latestKnownTime(),
-                        event.msgId()
-                );
                 return;
             }
             long nextCursor = cursor.incrementAndGet();
@@ -72,11 +43,20 @@ public class EventBroadcaster {
             if ("spec_report".equals(event.type())) {
                 latestKnownTime = Math.max(latestKnownTime, event.time());
             }
+            latestEvents.remove(key);
+            if (latestEvents.size() >= MAX_KEYS) {
+                latestEvents.remove(latestEvents.keySet().iterator().next());
+                evictions.incrementAndGet();
+            }
             latestEvents.put(
                     key,
                     new VersionedEvent(nextCursor, event, latestKnownTime)
             );
         }
+    }
+
+    public long evictions() {
+        return evictions.get();
     }
 
     public AqaraEventBatch snapshot() {

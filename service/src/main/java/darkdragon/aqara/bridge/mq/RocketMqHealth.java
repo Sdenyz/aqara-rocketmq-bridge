@@ -11,6 +11,12 @@ import java.util.concurrent.atomic.AtomicReference;
 @Component
 public class RocketMqHealth {
 
+    private final AtomicLong parseFailures = new AtomicLong();
+    private final AtomicLong rejectedItems = new AtomicLong();
+    private final AtomicLong reconnects = new AtomicLong();
+    private final AtomicReference<Instant> lastBrokerResponse = new AtomicReference<>();
+    private final AtomicReference<Instant> lastParseFailure = new AtomicReference<>();
+    private final AtomicBoolean wasReady = new AtomicBoolean();
     private final AtomicBoolean started = new AtomicBoolean(false);
     private final AtomicBoolean failed = new AtomicBoolean(false);
     private final AtomicBoolean consumerRegistered = new AtomicBoolean(false);
@@ -28,17 +34,47 @@ public class RocketMqHealth {
     private final AtomicReference<String> connectionError = new AtomicReference<>();
     private final AtomicReference<String> processingError = new AtomicReference<>();
 
+    public void brokerResponded() {
+        lastBrokerResponse.set(Instant.now());
+    }
+
+    public boolean recentlyConnected() {
+        Instant response = lastBrokerResponse.get();
+        return response != null && response.isAfter(Instant.now().minusSeconds(90));
+    }
+
+    public void malformed(int rejected) {
+        parseFailures.incrementAndGet();
+        rejectedItems.addAndGet(rejected);
+        lastParseFailure.set(Instant.now());
+        markError("invalid payload");
+    }
+
+    public long parseFailures() { return parseFailures.get(); }
+    public long rejectedItems() { return rejectedItems.get(); }
+    public long reconnects() { return reconnects.get(); }
+    public Instant lastBrokerResponse() { return lastBrokerResponse.get(); }
+    public Instant lastParseFailure() { return lastParseFailure.get(); }
+
     public boolean isStarted() {
         return started.get();
     }
 
     public boolean updateReadiness(boolean registered, int queueCount) {
+        return updateReadiness(registered, queueCount, true);
+    }
+
+    public boolean updateReadiness(boolean registered, int queueCount, boolean connected) {
         consumerRegistered.set(registered);
         assignedQueueCount.set(queueCount);
-        boolean ready = registered && queueCount > 0;
+        boolean ready = connected && registered && queueCount > 0;
         boolean changed = started.getAndSet(ready) != ready;
+        if (changed && ready && wasReady.getAndSet(true)) {
+            reconnects.incrementAndGet();
+        }
         failed.set(false);
-        connectionError.set(ready ? null : "RocketMQ consumer has no assigned queues");
+        connectionError.set(ready ? null : connected ? "RocketMQ consumer has no assigned queues"
+                : "RocketMQ heartbeat expired");
         return changed;
     }
 
@@ -69,6 +105,7 @@ public class RocketMqHealth {
     }
 
     public void markRawMessageReceived() {
+        brokerResponded();
         rawMessageCount.incrementAndGet();
         lastRawMessageAt.set(Instant.now());
     }

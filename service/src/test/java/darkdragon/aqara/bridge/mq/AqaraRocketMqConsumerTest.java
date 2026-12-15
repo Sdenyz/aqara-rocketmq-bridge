@@ -5,6 +5,11 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import darkdragon.aqara.bridge.config.BridgeProperties;
 import darkdragon.aqara.bridge.model.AqaraEvent;
+import darkdragon.aqara.bridge.journal.EventJournal;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.io.TempDir;
+import java.nio.file.Path;
 import darkdragon.aqara.bridge.stream.EventBroadcaster;
 import io.netty.channel.ChannelHandlerContext;
 import org.apache.rocketmq.acl.common.SessionCredentials;
@@ -85,9 +90,18 @@ class AqaraRocketMqConsumerTest {
     private RocketMqHealth health;
     private AqaraRocketMqConsumer rocketMqConsumer;
 
+    private EventJournal journal;
+
+    @AfterEach
+    void closeJournal() {
+        journal.close();
+    }
+
     @BeforeEach
-    void setUp() {
+    void setUp(@TempDir Path directory) {
         properties = properties();
+        properties.setJournalDirectory(directory.toString());
+        journal = new EventJournal(properties, new ObjectMapper());
         health = new RocketMqHealth();
         rocketMqConsumer = new AqaraRocketMqConsumer(
                 properties,
@@ -95,7 +109,7 @@ class AqaraRocketMqConsumerTest {
                 eventBroadcaster,
                 health,
                 consumerFactory,
-                taskScheduler
+                taskScheduler, journal
         );
         org.mockito.Mockito.lenient().when(consumerFactory.readiness(any(), anyString())).thenReturn(
                 new RocketMqConsumerFactory.ConsumerReadiness(true, 1)
@@ -132,8 +146,7 @@ class AqaraRocketMqConsumerTest {
                 .singleElement()
                 .satisfies(event -> {
                     assertThat(event.getFormattedMessage()).isEqualTo(
-                "RocketMQ connection to nameserver:9876 failed: send request to <nameserver:9876> failed. "
-                        + "Retrying in 5 seconds"
+                            "RocketMQ connection failed. Retrying in 5 seconds"
                     );
                     assertThat(event.getThrowableProxy()).isNull();
                 });
@@ -457,7 +470,7 @@ class AqaraRocketMqConsumerTest {
                 eventBroadcaster,
                 deniedHealth,
                 new RocketMqConsumerFactory(),
-                taskScheduler
+                taskScheduler, journal
         );
 
         try {
@@ -519,7 +532,7 @@ class AqaraRocketMqConsumerTest {
                 eventBroadcaster,
                 deniedHealth,
                 new RocketMqConsumerFactory(),
-                taskScheduler
+                taskScheduler, journal
         );
 
         try {
@@ -574,7 +587,7 @@ class AqaraRocketMqConsumerTest {
                 eventBroadcaster,
                 reconnectHealth,
                 new RocketMqConsumerFactory(),
-                taskScheduler
+                taskScheduler, journal
         );
         doReturn(mock(ScheduledFuture.class)).when(taskScheduler)
                 .schedule(any(Runnable.class), any(Instant.class));
