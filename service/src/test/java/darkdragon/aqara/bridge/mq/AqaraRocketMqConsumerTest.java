@@ -614,6 +614,28 @@ class AqaraRocketMqConsumerTest {
     }
 
     @Test
+    void losingThenRegainingAssignmentInvalidatesExistingCheckpoints() throws Exception {
+        var client = mock(DefaultMQPushConsumer.class);
+        when(consumerFactory.create(anyString(), any())).thenReturn(client);
+        when(consumerFactory.readiness(client, "test-app")).thenReturn(
+                new RocketMqConsumerFactory.ConsumerReadiness(true, 1),
+                new RocketMqConsumerFactory.ConsumerReadiness(true, 0),
+                new RocketMqConsumerFactory.ConsumerReadiness(true, 1));
+        rocketMqConsumer.run(null);
+        String boundary = journal.read(null, null).resumeFrom();
+        var scheduled = ArgumentCaptor.forClass(Runnable.class);
+        verify(taskScheduler).schedule(scheduled.capture(), any(Instant.class));
+        scheduled.getValue().run();
+        assertThat(health.isStarted()).isFalse();
+        assertThat(journal.read(boundary, null).reason()).isEqualTo("readiness_lost");
+        verify(taskScheduler, times(2)).schedule(scheduled.capture(), any(Instant.class));
+        scheduled.getValue().run();
+        assertThat(health.isStarted()).isTrue();
+        assertThat(health.reconnects()).isOne();
+        assertThat(journal.read(boundary, null).reason()).isEqualTo("readiness_lost");
+    }
+
+    @Test
     void retryDelayUsesExponentialBackoffWithFiveMinuteCap() {
         assertThat(AqaraRocketMqConsumer.retryDelay(1)).isEqualTo(Duration.ofSeconds(5));
         assertThat(AqaraRocketMqConsumer.retryDelay(2)).isEqualTo(Duration.ofSeconds(10));

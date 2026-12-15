@@ -1,5 +1,7 @@
 package darkdragon.aqara.bridge.config;
 
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Positive;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -12,13 +14,12 @@ public class BridgeProperties {
     @NotBlank
     private String journalDirectory = "bridge-data";
 
-    @Positive
-    @jakarta.validation.constraints.Min(256)
-    @jakarta.validation.constraints.Max(50000)
+    @Min(256)
+    @Max(50000)
     private int journalMaxEvents = 50_000;
 
     @Positive
-    @jakarta.validation.constraints.Max(7)
+    @Max(7)
     private int journalDays = 7;
 
     public String getJournalDirectory() { return journalDirectory; }

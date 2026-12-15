@@ -214,6 +214,33 @@ class EventJournalTest {
     }
 
     @Test
+    void pressureTrimsLargeReportsBeforeReachingThePageLimit() throws Exception {
+        try (var journal = open()) {
+            String boundary = journal.read(null, null).resumeFrom();
+            var items = new ArrayList<EventJournal.Entry>();
+            for (int i = 0; i < 48; i++) {
+                items.add(entry(i, "r", "x".repeat(3600), 1));
+            }
+            for (int i = 0; i < 320; i++) {
+                journal.append(Integer.toString(i).getBytes(), items, i, 0, false);
+            }
+            assertThat(journal.stats().latest()).isEqualTo(15_360);
+            assertThat(journal.stats().evictedOccurrences()).isPositive();
+            assertThat(journal.read(boundary, null).reason()).isEqualTo("retention");
+            assertThat(Files.size(dir.resolve("events.db"))).isLessThanOrEqualTo(64L * 1024 * 1024);
+        }
+    }
+
+    @Test
+    void sharedDirectoryIsRefusedWithoutChangingItsPermissions() throws Exception {
+        var permissions = java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-x---");
+        Files.setPosixFilePermissions(dir, permissions);
+        assertThat(open().isOpen()).isFalse();
+        assertThat(Files.getPosixFilePermissions(dir)).isEqualTo(permissions);
+        assertThat(dir.resolve("events.db")).doesNotExist();
+    }
+
+    @Test
     void actualSqliteFullLeavesCommittedPrefixReplayable() throws Exception {
         try (var journal = open()) {
             write(journal, 1);

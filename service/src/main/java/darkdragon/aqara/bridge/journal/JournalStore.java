@@ -35,11 +35,12 @@ final class JournalStore implements AutoCloseable {
         if (directory.toAbsolutePath().normalize().getParent() == null || directory.toString().contains("?")) {
             throw new IOException("Invalid journal directory");
         }
-        Files.createDirectories(directory);
-        if (Files.isSymbolicLink(directory)) {
-            throw new IOException("Unsafe journal directory");
+        var privateMode = PosixFilePermissions.fromString("rwx------");
+        Files.createDirectories(directory, PosixFilePermissions.asFileAttribute(privateMode));
+        // Do not chmod an existing shared directory supplied by mistake.
+        if (Files.isSymbolicLink(directory) || !Files.getPosixFilePermissions(directory).equals(privateMode)) {
+            throw new IOException("Journal requires a private directory");
         }
-        Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("rwx------"));
         file = directory.resolve("events.db");
         wal = directory.resolve("events.db-wal");
         Path marker = directory.resolve("journal.lock");
