@@ -1,6 +1,10 @@
 package darkdragon.aqara.bridge.journal;
 
 import com.sun.management.OperatingSystemMXBean;
+import darkdragon.aqara.bridge.model.AqaraEvent;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -85,12 +89,27 @@ class JournalBenchmark {
         return frame.toString();
     }
 
+    private boolean append(int number) throws Exception {
+        String message = "synthetic-" + number;
+        int device = number % 12;
+        String resource = switch (device) {
+            case 8, 9 -> "1.1.85";
+            case 10 -> "13.17.85";
+            case 11 -> "14.3.111";
+            default -> "3.1.85";
+        };
+        var event = new AqaraEvent("resource_report", "test-subject-" + device, resource,
+                Integer.toString((number / 12) % 2), 1_700_000_000_000L + number, 0, null, null, message, null);
+        var key = MessageDigest.getInstance("SHA-256").digest(message.getBytes(StandardCharsets.UTF_8));
+        return journal.append(key, List.of(new EventJournal.Entry(0, event)), System.currentTimeMillis(), 0, false);
+    }
+
     private void ingest(String name, int first, int count, boolean expected) throws Exception {
         long[] times = new long[count];
         begin();
         for (int i = 0; i < count; i++) {
             long before = System.nanoTime();
-            boolean inserted = EventJournalTest.write(journal, first + i);
+            boolean inserted = append(first + i);
             times[i] = System.nanoTime() - before;
             if (inserted != expected) {
                 throw new AssertionError("Unexpected duplicate result");
@@ -117,7 +136,7 @@ class JournalBenchmark {
             for (int i = 0; i < times.length; i++) {
                 Thread.sleep(100 + i % 7 * 9L);
                 long before = System.nanoTime();
-                EventJournalTest.write(journal, 1000 + i);
+                append(1000 + i);
                 String event = frame(input);
                 times[i] = System.nanoTime() - before;
                 assertThat(event).contains("event:live", "\"cursor\":" + (1001 + i));
