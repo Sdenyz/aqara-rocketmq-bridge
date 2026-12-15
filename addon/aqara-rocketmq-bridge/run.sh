@@ -19,4 +19,9 @@ MQ_NAMESRV_ADDR="$(bashio::config 'mq_namesrv_addr')"
 export BRIDGE_PUBLIC_URL
 BRIDGE_PUBLIC_URL="$(bashio::config 'bridge_public_url')"
 
-exec java -jar /app/bridge.jar
+umask 077
+export JOURNAL_DIRECTORY=/data/ha08-journal
+install -d -m 0700 -o bridge -g bridge "$JOURNAL_DIRECTORY"
+unset SUPERVISOR_TOKEN HASSIO_TOKEN
+exec setpriv --reuid=bridge --regid=bridge --clear-groups --no-new-privs \
+    java -Xms32m -Xmx256m -jar /app/bridge.jar
