@@ -30,12 +30,12 @@ public class EventJournal implements AutoCloseable {
     private final Clock clock;
     private final int maxEvents;
     private final long ageMillis;
-    private JournalStore store;
+    private volatile JournalStore store;
     private JournalStore.Bounds bounds;
     private String generation = UUID.randomUUID().toString();
     private String lastGap = "bridge_start";
-    private boolean writeFailed;
-    private boolean readFailed;
+    private volatile boolean writeFailed;
+    private volatile boolean readFailed;
     private long committedMessages;
     private long acceptedOccurrences;
     private long duplicateOccurrences;
@@ -83,7 +83,7 @@ public class EventJournal implements AutoCloseable {
         return store != null;
     }
 
-    public synchronized boolean healthy() {
+    public boolean healthy() {
         return store != null && !readFailed && !writeFailed;
     }
 

@@ -8,7 +8,7 @@ public record Checkpoint(String stream, String generation, long cursor, String w
         return String.join(":", stream, generation, Long.toString(cursor), witness);
     }
 
-    static Checkpoint parse(String id) {
+    public static Checkpoint parse(String id) {
         if (id.length() > 130) {
             throw new IllegalArgumentException();
         }
