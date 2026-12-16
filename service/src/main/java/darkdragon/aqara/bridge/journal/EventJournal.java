@@ -34,6 +34,7 @@ public class EventJournal implements AutoCloseable {
     private JournalStore.Bounds bounds;
     private String generation = UUID.randomUUID().toString();
     private String lastGap = "bridge_start";
+    private boolean invalidHistory;
     private volatile boolean writeFailed;
     private volatile boolean readFailed;
     private long committedMessages;
@@ -59,7 +60,8 @@ public class EventJournal implements AutoCloseable {
     public record Stats(boolean available, boolean writable, long committedMessages, long acceptedOccurrences,
                         long duplicateOccurrences, long persistenceFailures, long retainedEvents, long journalBytes,
                         long oldest, long latest, long evictedOccurrences, long gapDetections, long resumeFailures,
-                        String lastGap, Instant lastGapAt, Instant lastCommitAt, Instant lastFailureAt) {}
+                        String lastGap, Instant lastGapAt, Instant lastCommitAt, Instant lastFailureAt,
+                        boolean invalidHistory, long excludedInvalidOccurrences) {}
 
     @Autowired
     public EventJournal(BridgeProperties properties, ObjectMapper json) {
@@ -78,11 +80,21 @@ public class EventJournal implements AutoCloseable {
             store = new JournalStore(Path.of(properties.getJournalDirectory()), owner);
             store.expire(clock.millis() - ageMillis, maxEvents);
             bounds = store.bounds();
+        } catch (JournalReview.InvalidHistory error) {
+            blockInvalidHistory();
         } catch (SQLException | IOException | RuntimeException | NoSuchAlgorithmException | LinkageError error) {
             close();
             failure(true);
             LoggerFactory.getLogger(getClass()).error("Cannot open journal. Check storage, schema and account binding");
         }
+    }
+
+    private void blockInvalidHistory() {
+        invalidHistory = true;
+        close();
+        failure(true);
+        LoggerFactory.getLogger(getClass()).error(
+                "Invalid retained journal data. Stop the bridge and inspect a cold copy with JournalRecovery");
     }
 
     public synchronized boolean isOpen() {
@@ -115,11 +127,14 @@ public class EventJournal implements AutoCloseable {
     /** Returns false for an already committed message. Throws on any uncertain outcome. */
     public synchronized boolean append(byte[] key, List<Entry> entries, long receivedAt, int retries, boolean partial) {
         try {
-            if (store == null || entries.isEmpty() || entries.size() > maxEvents) {
+            if (store == null || entries.isEmpty() || entries.size() > maxEvents || receivedAt < 0 || retries < 0) {
                 throw new SQLException("Journal unavailable or message out of bounds");
             }
             List<JournalStore.Item> items = new ArrayList<>(entries.size());
             for (Entry entry : entries) {
+                if (entry.item < 0 || entry.item > 255 || entry.event.statusCode() != 0) {
+                    throw new IllegalArgumentException("Invalid occurrence");
+                }
                 items.add(new JournalStore.Item(entry.item, json.writeValueAsString(Report.from(entry.event))));
             }
             boolean inserted = store.append(key, items, receivedAt, retries, clock.millis(), ageMillis, maxEvents);
@@ -210,10 +225,13 @@ public class EventJournal implements AutoCloseable {
             List<Occurrence> result = new ArrayList<>();
             for (var row : store.read(after.cursor(), end, PAGE_SIZE)) {
                 result.add(new Occurrence(row.cursor(), checkpoint(row.cursor(), row.token()), row.item(),
-                        row.received(), row.retries(), json.readValue(row.json(), Report.class)));
+                        row.received(), row.retries(), JournalReview.decode(row.json())));
             }
             return new Page(window(), null, after.encode(), List.copyOf(result));
-        } catch (SQLException | IOException | RuntimeException error) {
+        } catch (JournalReview.InvalidHistory error) {
+            blockInvalidHistory();
+            return reject("journal_unavailable", null);
+        } catch (SQLException | RuntimeException error) {
             failure(false);
             return reject("journal_unavailable", null);
         }
@@ -225,7 +243,8 @@ public class EventJournal implements AutoCloseable {
         return new Stats(store != null && !readFailed, store != null && !writeFailed, committedMessages,
                 acceptedOccurrences, duplicateOccurrences, persistenceFailures, latest - floor,
                 store == null ? 0 : store.bytes(), floor + 1, latest, floor, gapDetections, resumeFailures,
-                lastGap, lastGapAt, lastCommitAt, lastFailureAt);
+                lastGap, lastGapAt, lastCommitAt, lastFailureAt, invalidHistory,
+                store == null ? 0 : store.excluded());
     }
 
     @Override

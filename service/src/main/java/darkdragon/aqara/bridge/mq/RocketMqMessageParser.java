@@ -5,6 +5,7 @@ import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import darkdragon.aqara.bridge.journal.EventJournal;
+import darkdragon.aqara.bridge.journal.Report;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import darkdragon.aqara.bridge.model.AqaraEvent;
 import org.springframework.stereotype.Component;
@@ -74,12 +75,18 @@ public class RocketMqMessageParser {
                     || objectMapper.writeValueAsBytes(item).length > 4096) {
                 continue;
             }
+            // Validate the normalized scalar before allocating an occurrence. A typed
+            // spec value, including an empty string, retains its original JSON type.
+            Object normalized = "spec_report".equals(msgType) ? value(item.path("value")) : text(item, "value");
+            if (normalized == null) {
+                continue;
+            }
             indices.add(i);
             events.add(new AqaraEvent(
                     msgType,
                     subjectId,
                     resourceId,
-                    "spec_report".equals(msgType) ? value(item.path("value")) : text(item, "value"),
+                    normalized,
                     eventTime,
                     statusCode,
                     parseTriggerSource(item.path("triggerSource")),
@@ -188,6 +195,6 @@ public class RocketMqMessageParser {
             return null;
         }
         String text = value.asText();
-        return text == null || text.isBlank() ? null : text;
+        return Report.blank(text) ? null : text;
     }
 }

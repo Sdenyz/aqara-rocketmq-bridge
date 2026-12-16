@@ -18,6 +18,8 @@ Omit the last header only for initial enrollment. No query-string credentials. A
 
 ## Wire format
 
+**BRIDGE-003 clarification.** Unredacted resource values must be nonblank strings after scalar conversion. Apply the same blank test as dev.8 (Python `str.strip()`), including NEL and nonbreaking spaces. Preserve nonblank values verbatim. Only intentional redaction permits null. Spec traits retain their non-null JSON values, including empty strings. An invalid resource causes `invalid_payload` or `partial_message`. It never receives a v2 cursor. Existing invalid rows block the journal before expiry and return `journal_unavailable` without a resume token. See the [offline procedure](bridge-003.md) for explicit recovery to a new stream. The existing wire version, checkpoint grammar and recovery reasons are unchanged.
+
 UTF-8 SSE, JSON data, blank line between frames. The following full exchange starts **without** a checkpoint, with one retained dry report. A delayed wet arrives after the connection opens.
 
 ```text

@@ -25,6 +25,7 @@ final class JournalStore implements AutoCloseable {
     private final FileChannel lock;
     private final Object fileKey;
     private boolean uncertain;
+    private long excluded;
     private Connection db;
 
     record Bounds(String stream, long latest, long floor, String floorToken) {}
@@ -32,23 +33,10 @@ final class JournalStore implements AutoCloseable {
     record Item(int index, String json) {}
 
     JournalStore(Path directory, String owner) throws IOException, SQLException {
-        if (directory.toAbsolutePath().normalize().getParent() == null || directory.toString().contains("?")) {
-            throw new IOException("Invalid journal directory");
-        }
-        var privateMode = PosixFilePermissions.fromString("rwx------");
-        Files.createDirectories(directory, PosixFilePermissions.asFileAttribute(privateMode));
-        // Do not chmod an existing shared directory supplied by mistake.
-        if (Files.isSymbolicLink(directory) || !Files.getPosixFilePermissions(directory).equals(privateMode)) {
-            throw new IOException("Journal requires a private directory");
-        }
+        checkDirectory(directory, true);
         file = directory.resolve("events.db");
         wal = directory.resolve("events.db-wal");
         Path marker = directory.resolve("journal.lock");
-        for (Path path : List.of(file, wal, marker, directory.resolve("events.db-shm"))) {
-            if (Files.isSymbolicLink(path)) {
-                throw new IOException("Unsafe journal file");
-            }
-        }
         boolean fresh = !Files.exists(marker) && !Files.exists(file) && !Files.exists(wal)
                 && !Files.exists(directory.resolve("events.db-shm"));
         lock = FileChannel.open(marker, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
@@ -64,6 +52,29 @@ final class JournalStore implements AutoCloseable {
         } catch (IOException | SQLException | RuntimeException failure) {
             close();
             throw failure;
+        }
+    }
+
+    static void checkDirectory(Path directory, boolean allowCreate) throws IOException {
+        if (directory.toAbsolutePath().normalize().getParent() == null || directory.toString().contains("?")) {
+            throw new IOException("Invalid journal directory");
+        }
+        var privateMode = PosixFilePermissions.fromString("rwx------");
+        if (allowCreate) {
+            Files.createDirectories(directory, PosixFilePermissions.asFileAttribute(privateMode));
+        }
+        // Do not chmod an existing shared directory supplied by mistake.
+        if (Files.isSymbolicLink(directory) || !Files.getPosixFilePermissions(directory).equals(privateMode)) {
+            throw new IOException("Journal requires a private directory");
+        }
+        Path file = directory.resolve("events.db");
+        Path wal = directory.resolve("events.db-wal");
+        Path marker = directory.resolve("journal.lock");
+        for (Path path : List.of(file, wal, marker, directory.resolve("events.db-shm"),
+                directory.resolve("events.db-journal"))) {
+            if (Files.isSymbolicLink(path)) {
+                throw new IOException("Unsafe journal file");
+            }
         }
     }
 
@@ -123,17 +134,44 @@ final class JournalStore implements AutoCloseable {
                 execute("CREATE INDEX expiry ON events(stored)");
                 execute("PRAGMA user_version=2");
             }
-            Bounds range = bounds();
-            long count = number("SELECT count(*) FROM events");
-            if (count != range.latest - range.floor || (count > 0 &&
-                    (number("SELECT min(cursor) FROM events") != range.floor + 1
-                    || number("SELECT max(cursor) FROM events") != range.latest))) {
-                throw new SQLException("Non-contiguous journal");
+            // Inspect every row, including expired ones, before opening the consumer.
+            var review = JournalReview.scan(db, null);
+            excluded = review.excluded();
+            if (review.blanks() != 0) {
+                throw new JournalReview.InvalidHistory();
             }
-            // Also validate the projection before allowing any retention deletes.
-            read(range.floor, range.latest, 1);
             return true;
         });
+    }
+
+    long excluded() {
+        return excluded;
+    }
+
+    void importReviewed(Connection source, JournalReview approved) throws SQLException {
+        long totalExcluded = Math.addExact(approved.excluded(), approved.blanks());
+        transaction(() -> {
+            if (bounds().latest() != 0 || approved.blanks() == 0) {
+                throw new SQLException("Recovery requires a fresh destination and confirmed defect");
+            }
+            try (var insert = db.prepareStatement("""
+                    INSERT INTO events(cursor,token,message,item,received,stored,report,retries)
+                    VALUES(?,?,?,?,?,?,?,?)
+                    """)) {
+                if (!approved.equals(JournalReview.scan(source, insert))) {
+                    throw new SQLException("Review changed");
+                }
+            }
+            execute("CREATE TABLE recovery(id INTEGER PRIMARY KEY CHECK(id=1), excluded INTEGER NOT NULL CHECK(excluded>0))");
+            update("INSERT INTO recovery VALUES(1,?)", totalExcluded);
+            update("UPDATE meta SET latest=?", approved.valid());
+            JournalReview copied = JournalReview.scan(db, null);
+            if (copied.blanks() != 0 || copied.valid() != approved.valid() || copied.excluded() != totalExcluded) {
+                throw new SQLException("Failed copy verification");
+            }
+            return true;
+        });
+        excluded = totalExcluded;
     }
 
     Bounds bounds() throws SQLException {

@@ -146,4 +146,55 @@ class JournalIngestionTest {
         assertThat(listener.consumeMessage(List.of(message), null)).isEqualTo(CONSUME_SUCCESS);
         assertThat(journal.stats().duplicateOccurrences()).isOne();
     }
+
+    @Test
+    void blankOnlyInterruptsDeliveryWithoutPoisoningAnyProjection() {
+        String before = journal.read(null, null).resumeFrom();
+        var blank = report("blank", "3.1.85", "  ", 1);
+        assertThat(listener.consumeMessage(List.of(blank), null)).isEqualTo(CONSUME_SUCCESS);
+        assertThat(health.parseFailures()).isOne();
+        assertThat(health.rejectedItems()).isOne();
+        assertThat(journal.stats().latest()).isZero();
+        assertThat(state.snapshot().events()).isEmpty();
+        var gap = journal.read(before, null);
+        assertThat(gap.reason()).isEqualTo("invalid_payload");
+        assertThat(gap.resumeFrom()).isNotEqualTo(before);
+        assertThat(gap.resumeFrom().split(":")[3]).isEqualTo(before.split(":")[3]);
+    }
+
+    @Test
+    void partialRedeliveryKeepsEachAcceptedIndexOnceAfterSqlRollback() throws Exception {
+        String before = journal.read(null, null).resumeFrom();
+        var mixed = raw("""
+                {"msgType":"resource_report","msgId":"mixed","data":[
+                  {"statusCode":0,"subjectId":"s","resourceId":"3.1.85","value":"1","time":100},
+                  {"statusCode":0,"subjectId":"s","resourceId":"3.1.85","value":"\u00a0"},
+                  {"statusCode":0,"subjectId":"s","resourceId":"3.1.85","value":"0","time":200},
+                  {"statusCode":0,"subjectId":"l","resourceId":"13.42.85","value":"redact-me"}]}
+                """);
+        try (var db = DriverManager.getConnection("jdbc:sqlite:" + dir.resolve("events.db"));
+             var sql = db.createStatement()) {
+            sql.execute("CREATE TRIGGER fault BEFORE INSERT ON events WHEN NEW.item=2 "
+                    + "BEGIN SELECT RAISE(ABORT,'fault'); END");
+            assertThat(listener.consumeMessage(List.of(mixed), null)).isEqualTo(RECONSUME_LATER);
+            assertThat(journal.stats().latest()).isZero();
+            assertThat(state.snapshot().events()).isEmpty();
+            assertThat(journal.read(before, null).reason()).isEqualTo("journal_failure");
+            sql.execute("DROP TRIGGER fault");
+        }
+        mixed.setReconsumeTimes(1);
+        assertThat(listener.consumeMessage(List.of(mixed), null)).isEqualTo(CONSUME_SUCCESS);
+        var gap = journal.read(before, null);
+        assertThat(gap.reason()).isEqualTo("partial_message");
+        assertThat(listener.consumeMessage(List.of(mixed), null)).isEqualTo(CONSUME_SUCCESS);
+        assertThat(journal.stats().duplicateOccurrences()).isEqualTo(3);
+        assertThat(health.getPublishedEventCount()).isEqualTo(3);
+        assertThat(health.rejectedItems()).isEqualTo(3);
+        var page = journal.read(gap.resumeFrom(), 3L);
+        assertThat(page.events()).extracting(EventJournal.Occurrence::item).containsExactly(0, 2, 3);
+        assertThat(page.events()).extracting(e -> e.event().value()).containsExactly("1", "0", null);
+        assertThat(page.events()).allMatch(e -> e.retries() == 1);
+        assertThat(page.events().get(2).event().redacted()).isTrue();
+        assertThat(state.snapshot().cursor()).isEqualTo(3);
+    }
 }

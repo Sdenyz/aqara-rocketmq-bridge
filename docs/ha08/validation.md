@@ -64,3 +64,52 @@ Xerial SQLite JDBC 3.55.0.0 contributed 12,391,510 compressed bytes and included
 Residual matches on Spring Framework 6.2.19 include [EscapedErrors](https://github.com/advisories/GHSA-549f-4rpc-3rw9), [functional header predicates](https://github.com/advisories/GHSA-9qf2-26p9-2q2q) and [fragment SSE rendering](https://github.com/advisories/GHSA-j9f9-w8pj-32f8). The service has annotated controllers, explicit WebFilter authorization and JSON records in SSE. It uses no template error rendering, functional authorization predicates or HTML fragment rendering. No affected use was identified in this code review. Retain these findings for review and plan a supported framework upgrade before stable distribution. Treat the older broker client and all native dependencies as separate maintenance risks. The isolated test server is excluded from the product.
 
 The second review traced failure paths from callback to checkpoint again. It found that a prefetched page was counted too early, an open handle could outlive its path and the DB could reach its hard cap before count eviction with large reports. Corrections move send accounting to emission, validate the file identity and trim early. Duplicate checks now run inside the transaction and an uncertain rollback blocks reuse. A shared directory is refused without chmod. Targeted tests were added and the complete suite rerun. No production account, home network, hardware, deployment, stable image publication or live actuator was used. The [acceptance procedure](release.md) covers remaining gates.
+
+## BRIDGE-003
+
+See the [producer fault, operator procedure and acceptance gates](bridge-003.md). Both reviewed branch heads were verified before work. The 85-test BRIDGE-001 baseline passed before edits. The corrected build passed **119 Java tests with zero failures, errors or skips** on Linux amd64 with Temurin 17.0.17 and Maven 3.9.11. No dependency or workflow change.
+
+| Check | Result |
+| --- | --- |
+| Reproduce the fault | A successful single-space resource between wet and dry became a non-redacted null in the original SQLite file and real SSE replay. The dev.8 reader rejected the page and retained the preceding checkpoint. |
+| Parser and ingestion | Empty, mixed Unicode whitespace, control characters, nonblank text preservation, numbers, booleans, typed traits and legitimate redaction passed. The listener tests cover all-invalid interruption, mixed item indices, SQL abort, redelivery and deduplicated projection. |
+| Recovery | Full-range detection before age eviction, corruption beyond one page, unknown corruption, v1 migration rollback, stale approval, locked input, existing output, fresh lineage, retained message key, missing history, empty output, in-transaction abort, preserved owner and cumulative exclusions passed. Existing crash, retention, divergence and legacy tests were rerun. |
+| Stock broker | In a network-disabled Docker container the 4.9.8 nameserver, broker and producer exercised a separate JVM. A forced failure on mixed item 2 rolled back item 0. On redelivery both valid rows had positive retries. A duplicate added none. The authenticated response bodies before interruption, at the generation gap and during replay were captured privately. Dev.8 parsed them on both Core versions and verified the same cursor/witness boundary and indices 0 and 2 at cursors 5 and 6. |
+| Unchanged integration | Python 3.12 with pytest 9.0.3 passed 241 tests and 179 subtests. Compilation passed. Actual Core 2024.6.0 and 2026.12.1 passed the standard runtime and lifecycle checks with the 12-device fixture, legacy Bridge 1.1.2 and the corrected v2 service. These cover entity identity, registry, grouped polling, live identical knocks, incident preservation, denial during recovery, reload and restart. |
+| Old-to-new transition | Both real Core environments ran a second scenario against actual Spring servers and SQLite. An outstanding incident and a valid receipt survived an invalid replay page. Offline inspection found seven valid reports and one defective row. The original main file remained byte-identical. The new stream refused the old header with `wrong_stream`. HA refused premature acknowledgment, re-enrolled, replayed seven rows without access effects and retained the incident through dry reconciliation. A separate administrator decision cleared it. A delayed wet then raised an unresolved alarm despite a fresh dry display. |
+
+The extra scenario uses the dev.8 Java fixture's parser and direct append. It supplies synthetic readiness and routes a stable test origin to ephemeral loopback ports. The stock broker test separately exercises the production listener, generation changes and real retry. Its response bodies are passed to the strict reader as a separate test. No live vendor queue, HA OS install, production credentials, account, hardware, cloud quota, firmware priority, real power loss or physical actuator was tested. A Core 2024.6 import cycle in the first additional harness run was fixed by loading Core before the fixture. Both versions passed after that adjustment.
+
+### Repeat in isolation
+
+Use four clean, separate workspaces or build directories. Pin the Bridge and dev.8 SHAs in the [guide](bridge-003.md). The original 1.1.2 service is [382898d7dc570a403491ac2f0f399e9124051738](https://github.com/Darkdragon14/aqara-rocketmq-bridge/tree/382898d7dc570a403491ac2f0f399e9124051738). Build each service with Java 17 and extract each executable JAR with `jar xf` into a different directory. Set the absolute paths below. The two Core environments need their matching frontend and platform extras. Run them sequentially with the HA test port free.
+
+```sh
+# From the corrected Bridge checkout
+mvn -B -f service/pom.xml clean verify
+export HA08_RECOVERY_JAR="$PWD/service/target/aqara-rocketmq-bridge-0.1.0-SNAPSHOT.jar"
+export BRIDGE_SOURCE="$PWD"
+HA08_CAPTURE_REPLAY=1 bash validation/broker/run.sh
+# Use the new private directory printed by the successful run
+export HA08_BROKER_EVIDENCE=/path/to/ha08-replay.unique
+export HA08_BASE_CLASSES=/path/to/bridge001/BOOT-INF
+export HA08_BRIDGE_CLASSES=/path/to/bridge003/BOOT-INF
+export HA08_LEGACY_CLASSES=/path/to/legacy112/BOOT-INF
+
+cd /path/to/unchanged-dev8
+python -m pytest -q
+python -m compileall -q custom_components tests
+export PYTHONPATH=.:tests
+# Repeat the following with each Core environment's Python
+python tests/ha_runtime_smoke.py
+python tests/ha_lifecycle_smoke.py
+python "$BRIDGE_SOURCE/validation/bridge003.py"
+```
+
+The broker script needs a Linux amd64 JDK at JAVA_HOME and local Docker. The capture option stores only synthetic SSE bodies in a new private directory. Treat them as test artifacts, never as public diagnostics. Leaving HA08_BROKER_EVIDENCE unset skips the captured-response comparison. The direct loopback runs still require the three builds for the full matrix. The optional BRIDGE-001 performance benchmark is separate from the default Java suite.
+
+### Security and second review
+
+The public OSV snapshot returned HTTP 403. An offline comparison used [GitHub's reviewed database at 7a4b8635f7d74260eecffa83bdd795613b6035e9](https://github.com/github/advisory-database/tree/7a4b8635f7d74260eecffa83bdd795613b6035e9) and Maven ComparableVersion, including normalized Final suffixes. The 96 runtime coordinates were checked against 7,195 nonwithdrawn Maven advisories. The three Spring 6.2.19 matches documented above remain. Review of the annotated controllers and explicit filter found no use of the affected HTML escaping, functional predicates or fragment rendering. This is version and usage triage. The native library, JRE and operating system need separate image scanning before distribution.
+
+The second pass traced the path from normalization through callback acknowledgment, failed commit, first expiry, full replay, administrative recovery and legacy publication. Exclusions now persist in the recovery transaction and remain visible after restart. A malformed row read at runtime closes the store and fences subsequent expiry. SQL trigger tests verify that failures leave neither half a pair nor a partial copy. No body, owner, token or checkpoint is printed by the recovery tool. The published fork checks are tracked on the draft. The integration fork's pre-existing HACS Issues and Topics failures are independent.

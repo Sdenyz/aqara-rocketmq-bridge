@@ -40,6 +40,8 @@ The add-on exposes only its original six credentials and routing options. Tuning
 
 ## Diagnose by stage
 
+**BRIDGE-003 startup check.** Every retained projection is validated before any expiration. When authenticated `journal.invalidHistory` is true, stop and follow the [cold-copy review](bridge-003.md#isolated-recovery-procedure). A rebuilt v2 journal has an additional single-row `recovery` table. Its cumulative `excluded` count appears as `journal.excludedInvalidOccurrences` and remains visible after restart or eviction. A positive count requires investigation of the incomplete history. It is separate from current availability, the new stream's eviction count and the client's recovery decisions.
+
 Public `GET /health` keeps beta fields and legacy status. Up requires an enabled ready consumer and healthy journal. Errors from free-form text are replaced with safe categories. HTTP reachability and `/actuator/health` describe process availability. For operational details send the configured Bearer header to `GET /v2/health`. It returns version 2, a nested `bridge` legacy response and separate fields.
 
 | Signal | Interpretation and response |
