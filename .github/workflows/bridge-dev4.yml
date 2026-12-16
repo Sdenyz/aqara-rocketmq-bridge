@@ -1,0 +1,68 @@
+name: Verify and publish BRIDGE-004 amd64
+on:
+  push:
+    branches: [ha08/distribute-bridge-dev4]
+    paths: [.github/workflows/bridge-dev4.yml]
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+  attestations: write
+concurrency: ha08-bridge-dev-amd64-dev4
+env:
+  IMAGE: ghcr.io/sdenyz/ha08-bridge-dev-amd64
+  TAG: 0.1.0-dev.4
+  SOURCE: 8ec090eb10b2d95863f78fa27b4d92e8df296d4f
+jobs:
+  publish:
+    if: github.repository == 'Sdenyz/aqara-rocketmq-bridge'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - name: Verify release, source files and container context
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://github.com/Sdenyz/ha-aqara-devices/releases/download/1.5.3-dev.8/HA08-BRIDGE-004.zip -o kit.zip
+          echo 'b4e42175159cd0800e95b1f1e3f118ce34d06969bbdcffdca21ee66aa4611300  kit.zip' | sha256sum -c -
+          unzip -p kit.zip "HA08-BRIDGE-004/install/ha08-bridge-dev-$TAG-amd64.zip" > context.zip
+          echo '5052b90dee15cbe22476971ffc3c390deafe25f4432c1d3992cb31d9645d5a9b  context.zip' | sha256sum -c -
+          unzip -q context.zip
+          git init -q
+          git fetch -q --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$SOURCE"
+          test "$(git rev-parse FETCH_HEAD)" = "$SOURCE"
+          git show "$SOURCE:addon/aqara-rocketmq-bridge/run.sh" | cmp - ha08-bridge-dev/run.sh
+          git show "$SOURCE:validation/addon-restart.sh" > restart.sh
+          echo '6baa5ddbe6302d136666cb1cc23fd2ad55b12911d884b74c51b0d539bba0792e  restart.sh' | sha256sum -c -
+          cat >> ha08-bridge-dev/Dockerfile <<'LABELS'
+          LABEL io.hass.type="app" io.hass.arch="amd64" io.hass.version="0.1.0-dev.4" io.hass.name="HA08 Aqara Bridge DEV" io.hass.url="https://github.com/Sdenyz/ha08-addons" io.hass.description="Experimental Aqara RocketMQ journal and reliable event stream for HA OS"
+          LABELS
+          docker build --network=none --platform linux/amd64 -t "$IMAGE:$TAG" ha08-bridge-dev
+          docker inspect "$IMAGE:$TAG" | jq -e '.[0] | .Architecture=="amd64" and .Os=="linux" and .Config.Labels["org.opencontainers.image.revision"]==env.SOURCE and .Config.Labels["io.hass.version"]==env.TAG'
+          bash restart.sh "$IMAGE:$TAG"
+      - name: Push a single new development tag and pull by digest
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          status=$(curl -sS -o package.json -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/users/Sdenyz/packages/container/ha08-bridge-dev-amd64)
+          test "$status" = 404
+          if docker manifest inspect "$IMAGE:$TAG" >/dev/null 2> manifest-error; then exit 1; fi
+          grep -Ei 'not found|no such manifest|manifest unknown|name unknown' manifest-error || { cat manifest-error; exit 1; }
+          before=$(docker image inspect --format '{{.Id}}' "$IMAGE:$TAG")
+          docker push "$IMAGE:$TAG" | tee pushed.log
+          digest=$(grep -Eo 'digest: sha256:[0-9a-f]{64}' pushed.log | cut -d' ' -f2)
+          test -n "$digest"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "$IMAGE@$digest" >> "$GITHUB_STEP_SUMMARY"
+          docker pull "$IMAGE@$digest"
+          test "$before" = "$(docker image inspect --format '{{.Id}}' "$IMAGE@$digest")"
+      - name: Sign GitHub build provenance for the pushed image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.publish.outputs.digest }}
+          push-to-registry: false
+          create-storage-record: false
