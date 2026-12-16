@@ -3,6 +3,7 @@
 > **HA08 development branch, unreleased.** The installation links and images below refer to upstream releases.
 > Use the [fork release and rollback guide](docs/ha08/release.md) for this branch.
 > Do not run a second consumer against the same account.
+> For an affected journal, follow the [BRIDGE-003 offline recovery guide](docs/ha08/bridge-003.md) before upgrading.
 
 The fork keeps the legacy routes and adds a private SQLite journal, authenticated `/v2/events` and `/v2/health`.
 Start with the [design review](docs/ha08/audit.md), [journal and security notes](docs/ha08/operations.md),

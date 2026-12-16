@@ -13,6 +13,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.time.Duration;
 import java.util.Map;
@@ -27,6 +29,13 @@ public class LocalBroker {
             {"msgType":"resource_report","msgId":"%s","data":[
              {"statusCode":0,"subjectId":"synthetic","resourceId":"3.1.85","value":"1","time":200},
              {"statusCode":0,"subjectId":"synthetic","resourceId":"3.1.85","value":"0","time":300}]}
+            """;
+
+    private static final String MIXED = """
+            {"msgType":"resource_report","msgId":"mixed","data":[
+             {"statusCode":0,"subjectId":"synthetic","resourceId":"3.1.85","value":"1","time":100},
+             {"statusCode":0,"subjectId":"synthetic","resourceId":"3.1.85","value":"\\t\\u00a0"},
+             {"statusCode":0,"subjectId":"synthetic","resourceId":"3.1.85","value":"0","time":400}]}
             """;
 
     private static void expect(String field, int value) throws Exception {
@@ -46,6 +55,34 @@ public class LocalBroker {
             Thread.sleep(250);
         }
         throw new AssertionError(field + " expected " + value + " in " + latest);
+    }
+
+    private static String capture(String name, String after, String... kinds) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:8383/v2/events"))
+                .timeout(Duration.ofSeconds(10)).header("Authorization", "Bearer local")
+                .header("Accept", "text/event-stream");
+        if (after != null) request.header("Last-Event-ID", after);
+        var response = HTTP.send(request.build(), HttpResponse.BodyHandlers.ofLines());
+        StringBuilder frames = new StringBuilder();
+        try (var body = response.body()) {
+            if (response.statusCode() != 200) throw new AssertionError("SSE refused");
+            var lines = body.iterator();
+            for (String kind : kinds) {
+                StringBuilder frame = new StringBuilder();
+                String line;
+                do {
+                    line = lines.next();
+                    frame.append(line).append('\n');
+                } while (!line.isEmpty());
+                if (!frame.toString().contains("event:" + kind + "\n")) throw new AssertionError("Wrong SSE phase");
+                frames.append(frame);
+            }
+        }
+        // Only synthetic loopback bodies. The host directory is private, never print IDs.
+        if (Files.isDirectory(Path.of("/evidence"))) {
+            Files.writeString(Path.of("/evidence", name + ".sse"), frames);
+        }
+        return frames.toString();
     }
 
     private static void send(DefaultMQProducer producer, String id) throws Exception {
@@ -112,8 +149,44 @@ public class LocalBroker {
                 if (sql.executeQuery("SELECT count(*) FROM events WHERE retries>0").getInt(1) != 2) {
                     throw new AssertionError("Expected two redelivered siblings");
                 }
+                String prefix = capture("prefix", null, "hello", "replay");
+                String after = prefix.lines().filter(line -> line.startsWith("id:"))
+                        .findFirst().orElseThrow().substring(3).trim();
+                // Fail after the wet insert. Recovery must keep the original indices
+                // and interrupt the established generation before serving the pair.
+                sql.execute("CREATE TRIGGER partial BEFORE INSERT ON events WHEN NEW.item=2 "
+                        + "BEGIN SELECT RAISE(ABORT,'partial'); END");
+                producer.send(new Message(TOPIC, MIXED.getBytes(StandardCharsets.UTF_8)));
+                expect("persistenceFailures", 2);
+                if (sql.executeQuery("SELECT count(*) FROM events").getInt(1) != 4) {
+                    throw new AssertionError("Partial transaction survived abort");
+                }
+                sql.execute("DROP TRIGGER partial");
+                expect("acceptedOccurrences", 6);
+                expect("rejectedItems", 2);
+                producer.send(new Message(TOPIC, MIXED.getBytes(StandardCharsets.UTF_8)));
+                expect("duplicateOccurrences", 4);
+                expect("rejectedItems", 3);
+                String gap = capture("interruption", after, "gap");
+                if (!gap.contains("\"reason\":\"partial_message\"")) throw new AssertionError("Missing gap");
+                var match = java.util.regex.Pattern.compile("\"resumeFrom\":\"([a-f0-9:-]+)\"").matcher(gap);
+                if (!match.find()) throw new AssertionError("Missing resume boundary");
+                String page = capture("backlog", match.group(1), "hello", "replay");
+                if (!page.contains("\"cursor\":5,") || !page.contains("\"cursor\":6,")
+                        || page.contains("\"value\":null") || page.contains("\"item\":1,")) {
+                    throw new AssertionError("Unexpected mixed replay");
+                }
+                try (var rows = sql.executeQuery("SELECT item, retries, report FROM events WHERE cursor>4 ORDER BY cursor")) {
+                    for (int index : new int[]{0, 2}) {
+                        if (!rows.next() || rows.getInt(1) != index || rows.getInt(2) < 1
+                                || !rows.getString(3).contains("\"value\":\"" + (index == 0 ? 1 : 0) + "\"")) {
+                            throw new AssertionError("Missing or altered mixed sibling");
+                        }
+                    }
+                    if (rows.next()) throw new AssertionError("Blank or duplicate persisted");
+                }
             }
-            System.out.println("PASS real local RocketMQ retry");
+            System.out.println("PASS real local RocketMQ retry and mixed sibling rollback/redelivery");
         } catch (Throwable error) {
             error.printStackTrace();
             throw error;

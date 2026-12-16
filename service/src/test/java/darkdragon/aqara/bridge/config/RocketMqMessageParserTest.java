@@ -203,4 +203,49 @@ class RocketMqMessageParserTest {
                         org.assertj.core.groups.Tuple.tuple(4, 400L)
                 );
     }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "", " ", "\t\r\n", "\u001c", "\u0085", "\u00a0", "\u1680", "\u2007", "\u2028",
+            "\u2029", "\u202f", "\u205f", "\u3000", "\t\u00a0 \u2007\u0085\n"
+    })
+    void rejectsBlankNormalizedResource(String value) throws Exception {
+        var payload = """
+                {"msgType":"resource_report","data":[
+                 {"subjectId":"s","resourceId":"r","statusCode":0,"value":%s}]}
+                """.formatted(new ObjectMapper().writeValueAsString(value));
+        var result = parser.parseDetailed(payload);
+        assertThat(result.events()).isEmpty();
+        assertThat(result.ignoredReason()).isEqualTo("no_valid_events");
+        assertThat(result.rejected()).isOne();
+    }
+
+    @Test
+    void preservesNonblankTextAndScalarConversionsWithoutTrimming() throws Exception {
+        var result = parser.parseDetailed("""
+                {"msgType":"resource_report","data":[
+                 {"subjectId":"s","resourceId":"r","statusCode":0,"value":"  \\t0\\n "},
+                 {"subjectId":"s","resourceId":"r","statusCode":0,"value":false},
+                 {"subjectId":"s","resourceId":"r","statusCode":0,"value":0},
+                 {"subjectId":"s","resourceId":"r","statusCode":0,"value":"\u200b"},
+                 {"subjectId":"s","resourceId":"r","statusCode":0,"value":"\u00a0on\u00a0"}]}
+                """);
+        assertThat(result.events()).extracting(AqaraEvent::value)
+                .containsExactly("  \t0\n ", "false", "0", "\u200b", "\u00a0on\u00a0");
+        assertThat(result.rejected()).isZero();
+    }
+
+    @Test
+    void typedTraitsKeepEmptyStringsWhitespaceAndStructures() throws Exception {
+        var result = parser.parseDetailed("""
+                {"msgType":"spec_report","data":[
+                 {"deviceId":"s","endpointId":1,"functionCode":"a","traitCode":"b","statusCode":0,"value":""},
+                 {"deviceId":"s","endpointId":1,"functionCode":"a","traitCode":"b","statusCode":0,"value":"  "},
+                 {"deviceId":"s","endpointId":1,"functionCode":"a","traitCode":"b","statusCode":0,"value":{"a":[true,0]}},
+                 {"deviceId":"s","endpointId":1,"functionCode":"a","traitCode":"b","statusCode":0,"value":null}]}
+                """);
+        assertThat(result.events()).extracting(AqaraEvent::value)
+                .containsExactly("", "  ", java.util.Map.of("a", List.of(true, 0)));
+        assertThat(result.rejected()).isOne();
+    }
 }

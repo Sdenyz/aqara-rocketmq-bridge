@@ -2,6 +2,8 @@
 
 ## Unreleased changelog
 
+[BRIDGE-003](bridge-003.md) on `ha08/bridge-contract-recovery` corrects admission of blank resource values, fences affected histories and adds an offline, explicitly approved rebuild. The pinned dev.8 reader and the add-on manifests are unchanged. The new [compatibility matrix and HA OS checklist](bridge-003.md#compatibility-and-isolated-ha-os-checklist) extend the earlier BRIDGE-001 evidence below. No image is published.
+
 BRIDGE-001 adds transactional local occurrence retention, authenticated resumable SSE, recovery indications, stage diagnostics and an isolated development manifest. The upstream Java package, Apache 2.0 license, attribution, group, wildcard topic, timestamp offset policy, mainland China defaults and legacy routes remain. The listener now filters failed/malformed reports before the legacy count and refuses to acknowledge uncertain storage. Public error details are sanitized. Startup requires a private journal and a loadable SQLite library. Legacy snapshots still consolidate and are volatile.
 
 | Bridge | HA client | Status |
